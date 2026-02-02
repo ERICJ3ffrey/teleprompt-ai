@@ -1,12 +1,14 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { View, Text, TouchableOpacity, Dimensions, StyleSheet, ScrollView } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
 import { FontAwesome } from '@expo/vector-icons';
 import * as MediaLibrary from 'expo-media-library';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import Slider from '@react-native-community/slider';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
+const SPEED_STORAGE_KEY = '@teleprompt_speed';
 
 export default function CameraScreen() {
     const router = useRouter();
@@ -24,31 +26,86 @@ export default function CameraScreen() {
     const [speed, setSpeed] = useState(50);
     const [scrollY, setScrollY] = useState(0);
     const [isScrolling, setIsScrolling] = useState(false);
+    const [isPaused, setIsPaused] = useState(false);
 
+    // Load saved speed on mount
     useEffect(() => {
         (async () => {
             await requestCameraPermission();
             await requestMicPermission();
             await requestMediaPermission();
+
+            // Load saved speed
+            try {
+                const savedSpeed = await AsyncStorage.getItem(SPEED_STORAGE_KEY);
+                if (savedSpeed !== null) {
+                    setSpeed(parseInt(savedSpeed, 10));
+                }
+            } catch (e) {
+                console.log('Failed to load speed setting');
+            }
         })();
     }, []);
+
+    // Reset scroll to top when screen gains focus
+    useFocusEffect(
+        useCallback(() => {
+            setScrollY(0);
+            scrollViewRef.current?.scrollTo({ y: 0, animated: false });
+            setIsPaused(false);
+            setIsScrolling(false);
+        }, [])
+    );
+
+    // Save speed when changed
+    const handleSpeedChange = async (newSpeed: number) => {
+        setSpeed(newSpeed);
+        try {
+            await AsyncStorage.setItem(SPEED_STORAGE_KEY, newSpeed.toString());
+        } catch (e) {
+            console.log('Failed to save speed setting');
+        }
+    };
 
     // Auto-scroll effect
     useEffect(() => {
         let interval: NodeJS.Timeout;
-        if (isScrolling) {
+        if (isScrolling && !isPaused) {
             interval = setInterval(() => {
                 setScrollY(prev => prev + speed / 10);
             }, 50);
         }
         return () => clearInterval(interval);
-    }, [isScrolling, speed]);
+    }, [isScrolling, isPaused, speed]);
 
     useEffect(() => {
         scrollViewRef.current?.scrollTo({ y: scrollY, animated: false });
     }, [scrollY]);
 
+    // Manual scroll controls
+    const scrollUp = () => {
+        setScrollY(prev => Math.max(0, prev - 100));
+    };
+
+    const scrollDown = () => {
+        setScrollY(prev => prev + 100);
+    };
+
+    const resetScroll = () => {
+        setScrollY(0);
+        scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+    };
+
+    const togglePause = () => {
+        setIsPaused(prev => !prev);
+    };
+
     const handleStartCountdown = () => {
+        // Reset scroll to top before starting
+        setScrollY(0);
+        scrollViewRef.current?.scrollTo({ y: 0, animated: false });
+        setIsPaused(false);
+
         setCountdown(3);
         const interval = setInterval(() => {
             setCountdown((prev) => {
@@ -67,6 +124,7 @@ export default function CameraScreen() {
 
         setIsRecording(true);
         setIsScrolling(true);
+        setIsPaused(false);
 
         try {
             const video = await cameraRef.current.recordAsync();
@@ -132,8 +190,9 @@ export default function CameraScreen() {
                     ref={scrollViewRef}
                     style={styles.scriptScroll}
                     showsVerticalScrollIndicator={false}
+                    scrollEnabled={false}
                 >
-                    <View style={{ height: 100 }} />
+                    <View style={{ height: 60 }} />
                     <Text style={styles.scriptText}>{script}</Text>
                     <View style={{ height: SCREEN_HEIGHT }} />
                 </ScrollView>
@@ -154,21 +213,37 @@ export default function CameraScreen() {
 
                 <View style={styles.statusBadge}>
                     <Text style={styles.statusText}>
-                        {isRecording ? '🔴 REC' : 'Ready'}
+                        {isRecording ? (isPaused ? '⏸️ PAUSED' : '🔴 REC') : 'Ready'}
                     </Text>
                 </View>
+            </View>
+
+            {/* Scroll Controls (Right Side) */}
+            <View style={styles.scrollControls}>
+                <TouchableOpacity onPress={scrollUp} style={styles.scrollButton}>
+                    <FontAwesome name="chevron-up" size={20} color="white" />
+                </TouchableOpacity>
+
+                <TouchableOpacity onPress={resetScroll} style={styles.scrollButton}>
+                    <FontAwesome name="refresh" size={18} color="white" />
+                </TouchableOpacity>
+
+                <TouchableOpacity onPress={scrollDown} style={styles.scrollButton}>
+                    <FontAwesome name="chevron-down" size={20} color="white" />
+                </TouchableOpacity>
             </View>
 
             {/* Bottom Controls */}
             <View style={styles.bottomControls}>
                 {/* Speed Slider */}
                 <View style={styles.sliderContainer}>
-                    <Text style={styles.sliderLabel}>Speed: {speed}</Text>
+                    <Text style={styles.sliderLabel}>Speed: {Math.round(speed)}</Text>
                     <Slider
                         style={{ width: '100%', height: 40 }}
                         minimumValue={10}
                         maximumValue={150}
                         value={speed}
+                        onSlidingComplete={handleSpeedChange}
                         onValueChange={setSpeed}
                         minimumTrackTintColor="#6366f1"
                         maximumTrackTintColor="#6b7280"
@@ -179,9 +254,21 @@ export default function CameraScreen() {
                 {/* Record Controls */}
                 <View style={styles.recordControls}>
                     {isRecording ? (
-                        <TouchableOpacity onPress={handleStopRecording} style={styles.stopButton}>
-                            <View style={styles.stopIcon} />
-                        </TouchableOpacity>
+                        <View style={styles.recordingButtons}>
+                            {/* Pause Button */}
+                            <TouchableOpacity onPress={togglePause} style={styles.pauseButton}>
+                                <FontAwesome
+                                    name={isPaused ? "play" : "pause"}
+                                    size={24}
+                                    color="white"
+                                />
+                            </TouchableOpacity>
+
+                            {/* Stop Button */}
+                            <TouchableOpacity onPress={handleStopRecording} style={styles.stopButton}>
+                                <View style={styles.stopIcon} />
+                            </TouchableOpacity>
+                        </View>
                     ) : (
                         <TouchableOpacity onPress={handleStartCountdown} style={styles.recordButton}>
                             <View style={styles.recordIcon} />
@@ -286,6 +373,19 @@ const styles = StyleSheet.create({
         color: '#ffffff',
         fontWeight: 'bold',
     },
+    scrollControls: {
+        position: 'absolute',
+        right: 16,
+        top: '35%',
+        gap: 12,
+    },
+    scrollButton: {
+        backgroundColor: 'rgba(0,0,0,0.6)',
+        padding: 14,
+        borderRadius: 28,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
     bottomControls: {
         position: 'absolute',
         bottom: 32,
@@ -305,6 +405,19 @@ const styles = StyleSheet.create({
     },
     recordControls: {
         alignItems: 'center',
+    },
+    recordingButtons: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 24,
+    },
+    pauseButton: {
+        width: 60,
+        height: 60,
+        borderRadius: 30,
+        backgroundColor: '#f59e0b',
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     recordButton: {
         width: 80,
