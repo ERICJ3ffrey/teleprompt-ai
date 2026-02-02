@@ -1,0 +1,18 @@
+# Ignore system files
+node_modules/
+.git/
+.expo/
+dist/
+
+# Ignore Windows AppData paths that cause issues
+**/AppData/**
+**/Local Storage/**
+**/leveldb/**
+*.log
+*.ldb
+
+# Ignore development files
+.env.local
+.env.development
+*.cpuprofile
+*.cpuprofile.json
